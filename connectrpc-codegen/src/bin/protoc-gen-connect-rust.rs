@@ -54,7 +54,11 @@ fn main() -> Result<()> {
         .read_to_end(&mut input)
         .context("failed to read from stdin")?;
 
-    let request = CodeGeneratorRequest::decode_from_slice(&input)
+    // protoc's own output, so the element-memory budget does not apply — see
+    // `descriptor_limits`. Left at the default, a large schema fails to
+    // generate.
+    let request = connectrpc_codegen::descriptor_limits::trusted_descriptor_options()
+        .decode_from_slice::<CodeGeneratorRequest>(&input)
         .context("failed to decode CodeGeneratorRequest")?;
 
     // Process the request

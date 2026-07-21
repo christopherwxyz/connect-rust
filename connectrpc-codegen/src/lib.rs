@@ -38,6 +38,7 @@
 
 pub mod codegen;
 mod comments;
+pub mod descriptor_limits;
 pub mod plugin;
 
 pub use codegen::CodeGenConfig;

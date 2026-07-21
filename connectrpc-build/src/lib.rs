@@ -411,7 +411,12 @@ impl Config {
                 (bytes, proto_relative_names(&self.files))
             }
         };
-        let mut fds = FileDescriptorSet::decode_from_slice(&descriptor_bytes)
+        // The compiler's own output — protoc or buf that this build script just
+        // ran, or a descriptor set the build points at — so the element-memory
+        // budget does not apply. See `descriptor_limits`; left at the default,
+        // a large schema fails to build.
+        let mut fds = connectrpc_codegen::descriptor_limits::trusted_descriptor_options()
+            .decode_from_slice::<FileDescriptorSet>(&descriptor_bytes)
             .map_err(|e| anyhow!("failed to decode FileDescriptorSet: {e}"))?;
 
         // 3. Generate.

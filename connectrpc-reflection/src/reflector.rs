@@ -33,8 +33,31 @@ use buffa_descriptor::{DescriptorPool, PoolError};
 #[non_exhaustive]
 pub enum ReflectionError {
     /// The bytes did not decode as a `FileDescriptorSet`.
+    ///
+    /// Exceeding the element-memory budget is reported separately as
+    /// [`ElementBudget`](Self::ElementBudget), because there the bytes are
+    /// fine; this variant is every other wire-level failure.
+    ///
+    /// The `#[from]` is retained for ergonomics, so a future `?` on a raw
+    /// [`buffa::DecodeError`] would route a budget failure here rather than to
+    /// `ElementBudget`. `add_descriptor_set_bytes` is the only path that
+    /// decodes caller-supplied bytes, and it maps the two apart explicitly.
     #[error("failed to decode FileDescriptorSet: {0}")]
     Decode(#[from] buffa::DecodeError),
+    /// The descriptor set was well-formed but exceeded the decode's
+    /// element-memory budget.
+    ///
+    /// Split apart from [`Decode`](Self::Decode) because the remedy is
+    /// different: the bytes are fine, and a reflection service is normally
+    /// handed its own server's descriptors, which are trusted. The remedy is
+    /// a smaller set — strip `source_code_info`, or narrow it to the files
+    /// this server reflects.
+    #[error(
+        "FileDescriptorSet exceeds the decode element-memory budget; the bytes \
+         are well-formed, the schema is simply large. Strip source_code_info \
+         or reduce the set to the files this server reflects."
+    )]
+    ElementBudget,
     /// The decoded descriptors did not link into a valid pool (dangling
     /// type reference, duplicate symbol, malformed map entry, ...).
     #[error("invalid descriptor set: {0}")]
@@ -147,7 +170,9 @@ impl Reflector {
     ///
     /// Returns [`ReflectionError`] when the bytes do not decode as a
     /// `FileDescriptorSet`, the descriptors do not link, or a contained
-    /// file has no name.
+    /// file has no name. A set too large for the decode's element-memory
+    /// budget reports [`ElementBudget`](ReflectionError::ElementBudget)
+    /// rather than a decode failure.
     pub fn from_descriptor_set_bytes(bytes: &[u8]) -> Result<Self, ReflectionError> {
         let mut reflector = Self {
             pool: Arc::new(DescriptorPool::default()),
@@ -211,16 +236,20 @@ impl Reflector {
     ///
     /// # Errors
     ///
-    /// Returns [`ReflectionError`] when the bytes do not decode or link,
-    /// a contained file has no name, or any other reference to the
-    /// backing pool exists ([`ReflectionError::SharedPool`]) — which is
+    /// Returns [`ReflectionError`] when the bytes do not decode or link
+    /// (including [`ElementBudget`](ReflectionError::ElementBudget) for a set
+    /// over the decode's element-memory budget), a contained file has no
+    /// name, or any other reference to the backing pool exists ([`ReflectionError::SharedPool`]) — which is
     /// always the case for reflectors built with
     /// [`from_descriptor_pool`](Self::from_descriptor_pool) from a
     /// long-lived pool. On error the reflector should be discarded: the
     /// pool may have absorbed part of the failed set.
     pub fn add_descriptor_set_bytes(&mut self, bytes: &[u8]) -> Result<(), ReflectionError> {
         let raw_files = split_descriptor_set(bytes)?;
-        let set = FileDescriptorSet::decode_from_slice(bytes)?;
+        let set = FileDescriptorSet::decode_from_slice(bytes).map_err(|e| match e {
+            buffa::DecodeError::ElementMemoryLimitExceeded => ReflectionError::ElementBudget,
+            other => ReflectionError::Decode(other),
+        })?;
         // The framing walk and buffa's decode are independent parsers of
         // the same bytes; if they disagree on the file count, zipping
         // them would silently pair names with the wrong raw bytes.
@@ -446,8 +475,10 @@ fn self_descriptors() -> &'static SelfDescriptors {
         // crate's tests, so a failure here is a build defect, not input.
         let bytes = crate::FILE_DESCRIPTOR_SET;
         let raw_files = split_descriptor_set(bytes).expect("embedded descriptor set is framed");
-        let set =
-            FileDescriptorSet::decode_from_slice(bytes).expect("embedded descriptor set decodes");
+        // This crate's own descriptors, nothing user-controlled, and far
+        // below any budget — so the default limits stay.
+        let set = FileDescriptorSet::decode_from_slice(bytes)
+            .expect("this crate's embedded descriptor set decodes");
         let response_bytes = set
             .file
             .iter()
@@ -817,6 +848,38 @@ mod tests {
             .add_descriptor_set_bytes(&FileDescriptorSet::default().encode_to_vec())
             .unwrap_err();
         assert!(matches!(err, ReflectionError::SharedPool));
+    }
+
+    /// The runtime path deliberately stays bounded, so an oversized set must
+    /// reach the caller as `ElementBudget` — the variant that says the bytes
+    /// are fine — and not as a decode failure that reads like corruption.
+    #[test]
+    fn an_oversized_set_reports_the_element_budget_not_a_decode_failure() {
+        // Charged per element on struct size, so many small files exceed the
+        // budget while staying small on the wire.
+        let set = FileDescriptorSet {
+            file: (0..80_000)
+                .map(|i| FileDescriptorProto {
+                    name: Some(format!("f{i}.proto")),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let bytes = buffa::Message::encode_to_vec(&set);
+
+        let err = Reflector::from_descriptor_set_bytes(&bytes).unwrap_err();
+        assert!(
+            matches!(err, ReflectionError::ElementBudget),
+            "expected ElementBudget, got {err:?}"
+        );
+        // The message has to say the schema is large, not that the bytes are
+        // bad — that distinction is the whole reason the variant exists.
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains("well-formed"),
+            "message should absolve the bytes, got {rendered:?}"
+        );
     }
 
     #[test]

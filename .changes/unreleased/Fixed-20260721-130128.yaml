@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  **Code generation handles large schemas.** buffa 0.9's element-memory budget
+  is charged per element on struct size rather than on encoded bytes, and the
+  descriptor structs are large, so the 32 MiB default rejects descriptor sets
+  that are entirely legitimate — a 400-file schema producing a 48 MB set is
+  over it.
+
+  `protoc-gen-connect-rust` and `connectrpc-build` both decode the compiler's
+  own output, which is not the untrusted input that budget defends against, so
+  both raise it to a ceiling no real descriptor set reaches. That 400-file
+  schema generates 1600 files.
+
+  Descriptor sets supplied at *runtime* stay bounded — `Reflector` is handed
+  its bytes by its caller — but an over-budget set there now reports
+  `ReflectionError::ElementBudget`, which says the bytes are well-formed and
+  the schema is simply large, rather than a decode failure that reads like
+  corruption.
+time: 2026-07-21T13:01:28.404442539-07:00
