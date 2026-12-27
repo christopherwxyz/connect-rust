@@ -1,0 +1,15 @@
+'$schema' = "https://awslabs.github.io/duvet/config/v0.4.0.json"
+
+[[source]]
+pattern = "src/**/*.rs"
+
+[[specification]]
+source = "https://www.rfc-editor.org/rfc/rfc9113"
+
+# The snapshot records which requirements are cited and tested. `task h2:spec`
+# fails when it changes, so coverage cannot drop without showing in a diff.
+[report.snapshot]
+enabled = true
+
+[report.html]
+enabled = true
