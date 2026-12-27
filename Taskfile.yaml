@@ -265,6 +265,41 @@ tasks:
       - gh api {{.RAW}} repos/grpc/grpc/contents/doc/PROTOCOL-WEB.md > docs/specs/grpc-web-protocol.md
 
   # ===========================================================================
+  # HTTP/2 core experiment (see connectrpc-h2/DESIGN.md)
+  # ===========================================================================
+
+  h2:spec:
+    desc: Check connectrpc-h2 against RFC 9113 with duvet; fails if the snapshot is stale
+    dir: "{{.ROOT_DIR}}/connectrpc-h2"
+    preconditions:
+      - sh: command -v duvet
+        msg: "duvet is not installed. Run: cargo install duvet --version 0.4.3 --locked"
+    cmds:
+      - duvet report --ci
+
+  h2:spec:update:
+    desc: Accept the current duvet coverage as the new snapshot
+    dir: "{{.ROOT_DIR}}/connectrpc-h2"
+    cmds:
+      - duvet report
+
+  h2:model:
+    desc: Model-check the connectrpc-h2 design with TLC (needs Java 11+)
+    vars:
+      TLA_VERSION: v1.7.4
+      TLA_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+      TLA_JAR: "{{.ROOT_DIR}}/.local/tla2tools-{{.TLA_VERSION}}.jar"
+    cmds:
+      - mkdir -p .local
+      # Checked under a temporary name, so a failed download is not kept.
+      - |
+        test -f {{.TLA_JAR}} && exit 0
+        curl -fsSL -o {{.TLA_JAR}}.tmp https://github.com/tlaplus/tlaplus/releases/download/{{.TLA_VERSION}}/tla2tools.jar &&
+        echo "{{.TLA_SHA256}}  {{.TLA_JAR}}.tmp" | sha256sum -c - &&
+        mv {{.TLA_JAR}}.tmp {{.TLA_JAR}}
+      - TLA2TOOLS={{.TLA_JAR}} connectrpc-h2/model/check.sh
+
+  # ===========================================================================
   # Conformance tests
   # ===========================================================================
 
